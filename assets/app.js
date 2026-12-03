@@ -74,13 +74,22 @@
     view.innerHTML = DV.spinner();
     var today = DV.ukToday();
     state.today = today;
+    var s = DV.series();
+    if (!date && s && today < s.start) return renderNotStarted(s, today);
+    if (!date && s && today > s.end) return renderFinished(s);
     var q = sb.from('posts').select(POST_COLS);
-    q = date ? q.eq('post_date', date) : q.lte('post_date', today).order('post_date', { ascending: false }).limit(1);
+    if (date) {
+      q = q.eq('post_date', date);
+    } else {
+      q = q.lte('post_date', today);
+      if (s) q = q.gte('post_date', s.start); // during a series, only fall back to days from the series
+      q = q.order('post_date', { ascending: false }).limit(1);
+    }
     var res = await q.maybeSingle();
     if (seq !== renderSeq) return;
     if (res.error) return showError(res.error);
     var post = res.data;
-    if (!post) return date ? renderMissing(date, today) : renderNothingYet();
+    if (!post) return date ? renderMissing(date, today) : renderNothingYet(s);
 
     var near = await Promise.all([
       sb.from('posts').select('post_date').lt('post_date', post.post_date).order('post_date', { ascending: false }).limit(1).maybeSingle(),
@@ -312,9 +321,11 @@
     }
   }
 
-  async function share(p) {
-    var url = location.origin + location.pathname + '#/day/' + p.post_date;
-    var text = p.reference + (p.title ? ' — ' + p.title : '');
+  function share(p) {
+    return shareLink(location.origin + location.pathname + '#/day/' + p.post_date, p.reference + (p.title ? ' — ' + p.title : ''));
+  }
+
+  async function shareLink(url, text) {
     if (navigator.share) {
       try {
         await navigator.share({ title: siteTitle(), text: text, url: url });
@@ -337,11 +348,49 @@
     return '<div class="empty"><div class="empty-mark" aria-hidden="true">' + ICONS.book + '</div><h1>' + title + '</h1><p class="muted">' + body + '</p></div>';
   }
 
-  function renderNothingYet() {
+  function renderNothingYet(s) {
     document.title = siteTitle();
+    if (s) {
+      view.innerHTML = emptyHtml('Today’s passage is on its way', isAdmin
+        ? 'Nothing is published for the series yet. <a href="admin.html">Add today’s passage →</a>'
+        : 'Please check back a little later today.');
+      return;
+    }
     view.innerHTML = emptyHtml('The first passage is on its way', isAdmin
       ? 'Nothing is published yet. <a href="admin.html">Add the first day →</a>'
       : 'Nothing has been posted yet. Please check back soon.');
+  }
+
+  function longDate(d) { return DV.fmtDate(d, { weekday: 'long', day: 'numeric', month: 'long' }); }
+
+  function renderNotStarted(s, today) {
+    document.title = siteTitle();
+    var n = DV.daysBetween(today, s.start);
+    view.innerHTML = '<div class="empty starting">' +
+      '<div class="empty-mark" aria-hidden="true">' + ICONS.book + '</div>' +
+      '<p class="day-label">' + (n === 1 ? 'Starts tomorrow' : 'Starts in ' + n + ' days') + '</p>' +
+      '<h1>Starting ' + esc(longDate(s.start)) + '</h1>' +
+      '<p class="muted">A Bible passage, a short reflection and a prayer every day until ' + esc(longDate(s.end)) +
+        ', with a discussion for each day that anyone can join.</p>' +
+      '<p class="empty-actions"><button class="btn btn-primary" type="button" data-share-site>' + ICONS.share + 'Share this site</button>' +
+        (isAdmin ? ' <a class="btn btn-quiet" href="admin.html">Plan the days</a> <a class="btn btn-quiet" href="#/day/' + s.start + '">Preview the first day</a>' : '') +
+      '</p></div>';
+    var b = view.querySelector('[data-share-site]');
+    if (b) b.addEventListener('click', function () {
+      shareLink(location.origin + location.pathname, siteTitle() + ': daily Bible passages from ' + DV.fmtDate(s.start, { day: 'numeric', month: 'long' }));
+    });
+  }
+
+  function renderFinished(s) {
+    document.title = siteTitle();
+    view.innerHTML = '<div class="empty">' +
+      '<div class="empty-mark" aria-hidden="true">' + ICONS.book + '</div>' +
+      '<h1>That’s the end of this series</h1>' +
+      '<p class="muted">It ran from ' + esc(longDate(s.start)) + ' to ' + esc(longDate(s.end)) +
+        '. Every day and its discussion is still here to read.</p>' +
+      '<p class="empty-actions"><a class="btn btn-primary" href="#/past">Read past days</a> ' +
+        '<a class="btn btn-quiet" href="#/day/' + s.end + '">The last day</a>' +
+        (isAdmin ? ' <a class="btn btn-quiet" href="admin.html#settings">Set up a new series</a>' : '') + '</p></div>';
   }
 
   function renderMissing(date, today) {
@@ -467,10 +516,12 @@
   // ---------------------------------------------------------------- start
 
   async function boot() {
-    DV.loadSettings().then(function () {
-      if (state.post) document.title = state.post.reference + ' · ' + siteTitle();
-    });
-    try { isAdmin = await DV.checkAdmin(); } catch (e) { isAdmin = false; }
+    // the series dates decide what "today" shows, so wait for the settings (checked alongside the admin check)
+    var ready = await Promise.all([
+      DV.loadSettings().catch(function () { return null; }),
+      DV.checkAdmin().catch(function () { return false; })
+    ]);
+    isAdmin = ready[1] === true;
     document.querySelectorAll('[data-admin-only]').forEach(function (el) { el.hidden = !isAdmin; });
     document.querySelectorAll('[data-visitor-only]').forEach(function (el) { el.hidden = isAdmin; });
     render();

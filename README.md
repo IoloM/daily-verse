@@ -14,6 +14,10 @@ Anyone with the link can read it and comment by typing their name. No account ne
   The publishable key in `assets/config.js` is meant to be public: the database's security rules decide what anyone can do.
 - Each day is one row in `posts`, keyed by its date. A day becomes visible to visitors at **midnight UK time**
   on its date (enforced in the database), so scheduling ahead needs no timers.
+- **Series dates** (`settings.series_start` / `series_end`, changed in admin Settings): before the first day the
+  home page says when it starts; after the last day it says the series has finished; the Schedule shows every day
+  of the series. With no series set, the Schedule shows the next 14 days and the home page always shows the latest day.
+  First series: Friday 11 December 2026 to Thursday 7 January 2027.
 - Comments go through the `add_comment` database function, which checks lengths, only allows days that have arrived,
   and limits each connection to 5 comments a minute. It returns a secret key that lets that browser delete its own comment.
   The admin can delete any comment.

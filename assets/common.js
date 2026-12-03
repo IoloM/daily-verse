@@ -44,6 +44,15 @@
     var o = Object.assign({ timeZone: 'UTC' }, opts || { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
     return new Date(iso + 'T12:00:00Z').toLocaleDateString('en-GB', o);
   }
+  function daysBetween(a, b) {
+    return Math.round((Date.parse(b + 'T12:00:00Z') - Date.parse(a + 'T12:00:00Z')) / 86400000);
+  }
+  // The series (first and last day) from the settings, or null when none is set.
+  function series(s) {
+    s = s || settings;
+    if (!s || !s.series_start || !s.series_end) return null;
+    return { start: s.series_start, end: s.series_end, length: daysBetween(s.series_start, s.series_end) + 1 };
+  }
   function dayLabel(iso) {
     var t = ukToday();
     if (iso === t) return 'Today';
@@ -319,7 +328,7 @@
   }
   function loadSettings() {
     applySettings();
-    return sb.from('settings').select('site_title,tagline').eq('id', 1).maybeSingle().then(function (res) {
+    return sb.from('settings').select('site_title,tagline,series_start,series_end').eq('id', 1).maybeSingle().then(function (res) {
       if (res.data) {
         settings = res.data;
         lsSet(SETTINGS_KEY, settings);
@@ -349,6 +358,8 @@
     lsSet: lsSet,
     ukToday: ukToday,
     addDays: addDays,
+    daysBetween: daysBetween,
+    series: series,
     fmtDate: fmtDate,
     dayLabel: dayLabel,
     timeAgo: timeAgo,

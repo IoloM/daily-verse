@@ -11,6 +11,7 @@
   var POST_COLS = 'id,post_date,title,reference,translation,verse_text,reflection,prayer,video_url,updated_at';
   var STORAGE_PREFIX = cfg.supabaseUrl + '/storage/v1/object/public/videos/';
   var MAX_UPLOAD = 50 * 1024 * 1024;
+  var SETTINGS_COLS = 'site_title,tagline,series_start,series_end';
   var TRANSLATIONS = ['NIV', 'ESV'];
   var LAST_TR_KEY = 'dv:translation';
   var OPEN_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 5h5v5M19 5l-8 8M10 6H6a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
@@ -239,7 +240,7 @@
     if (r.name === 'edit' || r.name === 'new') return showEditor(my, r.date || null);
     if (r.name === 'days') return showDays(my);
     if (r.name === 'comments') return showComments(my);
-    if (r.name === 'settings') return showSettings();
+    if (r.name === 'settings') return showSettings(my);
     return showSchedule(my);
   }
 
@@ -294,34 +295,76 @@
 
   // ================================================================ schedule
 
+  function longDate(d) { return DV.fmtDate(d, { weekday: 'long', day: 'numeric', month: 'long' }); }
+
   async function showSchedule(my) {
     panel.innerHTML = DV.spinner();
+    await DV.loadSettings();
+    if (my !== seq) return;
     var today = DV.ukToday();
-    var res = await sb.from('posts').select('id,post_date,title,reference,video_url').gte('post_date', today).order('post_date').limit(1000);
+    var s = DV.series();
+    var res = await sb.from('posts').select('id,post_date,title,reference,video_url')
+      .gte('post_date', s && s.start < today ? s.start : today).order('post_date').limit(1000);
     if (my !== seq) return;
     if (res.error) return panelError(res.error);
     var by = {};
     res.data.forEach(function (p) { by[p.post_date] = p; });
+
+    // Tiles: every day of the series, or the next 14 days when no series is set.
     var days = [];
-    for (var i = 0; i < 14; i++) days.push(DV.addDays(today, i));
-    var ready = 0;
-    while (ready < days.length && by[days[ready]]) ready++;
+    var first = s ? s.start : today;
+    var count = s ? s.length : 14;
+    for (var i = 0; i < count; i++) days.push(DV.addDays(first, i));
+    var last = days[days.length - 1];
+    var upcoming = days.filter(function (d) { return d >= today; });
+    var gap = upcoming.filter(function (d) { return !by[d]; })[0] || null;
+    var filled = days.filter(function (d) { return by[d]; }).length;
+
     var summary;
-    if (ready === 0) summary = '<strong>Today is still empty.</strong> Click it below to add today’s passage.';
-    else if (ready === 1) summary = 'Today is done. <strong>Tomorrow is still empty.</strong>';
-    else if (ready >= days.length) summary = 'You’re all set for the next two weeks.';
-    else summary = 'You’re ready up to ' + esc(DV.fmtDate(days[ready - 1], { weekday: 'long', day: 'numeric', month: 'long' })) + '.';
-    var later = res.data.filter(function (p) { return p.post_date > days[days.length - 1]; });
-    var firstGap = ready < days.length ? days[ready] : DV.addDays(today, days.length);
+    if (s) {
+      var range = esc(longDate(s.start)) + ' to ' + esc(longDate(s.end));
+      if (today > s.end) {
+        summary = 'Your series ran from ' + range + '. To start another one, set new dates in <a href="#settings">Settings</a>.';
+      } else {
+        var when = today < s.start
+          ? 'Starts in ' + DV.daysBetween(today, s.start) + (DV.daysBetween(today, s.start) === 1 ? ' day' : ' days') + '. '
+          : 'Day ' + (DV.daysBetween(s.start, today) + 1) + ' of ' + s.length + '. ';
+        summary = 'Your series runs from ' + range + ' (' + s.length + ' days). ' + when +
+          '<strong>' + filled + ' of ' + s.length + ' days are ready.</strong>' +
+          (gap ? ' Next empty day: ' + esc(longDate(gap)) + '.' : ' Every day is done!');
+      }
+    } else {
+      var ready = 0;
+      while (ready < days.length && by[days[ready]]) ready++;
+      if (ready === 0) summary = '<strong>Today is still empty.</strong> Click it below to add today’s passage.';
+      else if (ready === 1) summary = 'Today is done. <strong>Tomorrow is still empty.</strong>';
+      else if (ready >= days.length) summary = 'You’re all set for the next two weeks.';
+      else summary = 'You’re ready up to ' + esc(longDate(days[ready - 1])) + '.';
+    }
+
+    var others = res.data.filter(function (p) { return p.post_date >= today && (p.post_date < first || p.post_date > last); });
+    var jumpTo = gap || (today > last ? today : DV.addDays(last, 1));
+
+    var tiles = '';
+    var month = '';
+    days.forEach(function (d) {
+      var m = d.slice(0, 7);
+      if (m !== month) {
+        if (month || s) tiles += '<h3 class="tiles-month">' + esc(DV.fmtDate(d, { month: 'long', year: 'numeric' })) + '</h3>';
+        month = m;
+      }
+      tiles += tileHtml(d, by[d], today);
+    });
 
     panel.innerHTML =
       '<div class="panel-head"><div><h1>Schedule</h1><p class="lede">' + summary + '</p></div>' +
         '<form class="row jump" data-jump><label class="sr-only" for="jump">Open any date</label>' +
-          '<input id="jump" type="date" value="' + firstGap + '" required><button class="btn" type="submit">Open date</button></form></div>' +
-      '<p class="hint">Each day appears on the site by itself at midnight (UK time). Click a day to add or change its passage.</p>' +
-      '<div class="tiles">' + days.map(function (d) { return tileHtml(d, by[d], today); }).join('') + '</div>' +
-      (later.length ? '<h2 class="subhead">Further ahead</h2><ul class="post-list">' +
-        later.map(function (p) { return adminRowHtml(p, today); }).join('') + '</ul>' : '');
+          '<input id="jump" type="date" value="' + jumpTo + '" required><button class="btn" type="submit">Open date</button></form></div>' +
+      '<p class="hint">Each day appears on the site by itself at midnight (UK time). Click a day to add or change its passage.' +
+        (s ? ' <a href="#settings">Change the series dates</a>' : '') + '</p>' +
+      '<div class="tiles">' + tiles + '</div>' +
+      (others.length ? '<h2 class="subhead">' + (s ? 'Other days you’ve scheduled' : 'Further ahead') + '</h2><ul class="post-list">' +
+        others.map(function (p) { return adminRowHtml(p, today); }).join('') + '</ul>' : '');
     panel.querySelector('[data-jump]').addEventListener('submit', function (e) {
       e.preventDefault();
       var v = e.currentTarget.querySelector('input').value;
@@ -331,14 +374,15 @@
 
   function tileHtml(d, p, today) {
     var isToday = d === today;
+    var past = d < today;
     var wd = isToday ? 'Today' : d === DV.addDays(today, 1) ? 'Tomorrow' : DV.fmtDate(d, { weekday: 'short' });
-    return '<a class="tile' + (p ? ' filled' : ' empty') + (isToday ? ' is-today' : '') + '" href="#edit/' + d + '">' +
+    var state = p
+      ? '<span class="t-ref">' + esc(p.reference) + '</span><span class="t-state' + (isToday ? ' live' : '') + '">' +
+          (isToday ? 'Live now' : past ? 'Published' : 'Scheduled') + (p.video_url ? ' · video' : '') + '</span>'
+      : (past ? '<span class="t-missed">No passage</span>' : '<span class="t-add">+ Add passage</span>');
+    return '<a class="tile' + (p ? ' filled' : ' empty') + (isToday ? ' is-today' : '') + (past ? ' is-past' : '') + '" href="#edit/' + d + '">' +
       '<span class="t-when"><span class="t-wd">' + esc(wd) + '</span><span class="t-date">' + esc(DV.fmtDate(d, { day: 'numeric', month: 'short' })) + '</span></span>' +
-      (p
-        ? '<span class="t-ref">' + esc(p.reference) + '</span><span class="t-state' + (isToday ? ' live' : '') + '">' +
-            (isToday ? 'Live now' : 'Scheduled') + (p.video_url ? ' · video' : '') + '</span>'
-        : '<span class="t-add">+ Add passage</span>') +
-      '</a>';
+      state + '</a>';
   }
 
   // ================================================================ all days
@@ -417,7 +461,10 @@
 
   // ================================================================ settings
 
-  function showSettings() {
+  async function showSettings(my) {
+    panel.innerHTML = DV.spinner();
+    await DV.loadSettings();
+    if (my !== seq) return;
     var s = DV.settings();
     panel.innerHTML =
       '<div class="panel-head"><div><h1>Settings</h1></div></div>' +
@@ -426,6 +473,16 @@
           '<p class="muted small">Share this link. Anyone can read the passages and join the discussion — no account needed.</p>' +
           '<div class="copy-row"><input readonly value="' + esc(siteUrl()) + '" aria-label="Site address" data-url>' +
           '<button class="btn" type="button" data-copy>Copy</button></div></div>' +
+        '<form class="card stack" data-series novalidate><h2>Series dates</h2>' +
+          '<p class="muted small">The first and last day of your daily passages. Before the first day, visitors see when it starts. ' +
+            'After the last day, they see that it’s finished and can still read every day. Your Schedule shows every day in between.</p>' +
+          '<div class="grid-dates">' +
+            '<div class="field"><label for="se-start">First day</label><input id="se-start" type="date" name="series_start" value="' + esc(s.series_start || '') + '"></div>' +
+            '<div class="field"><label for="se-end">Last day</label><input id="se-end" type="date" name="series_end" value="' + esc(s.series_end || '') + '"></div>' +
+          '</div>' +
+          '<p class="form-msg" data-msg role="status"></p>' +
+          '<div class="row"><button class="btn btn-primary" type="submit">Save dates</button>' +
+            '<button class="btn btn-quiet" type="button" data-no-series>No series</button></div></form>' +
         '<div class="card stack"><h2>Bible text</h2>' +
           '<p class="small" data-counts>Counting the verses you’ve used…</p>' +
           '<p class="muted small">Biblica (NIV) and Crossway (ESV) each let you quote up to 500 verses on the site without asking, ' +
@@ -463,6 +520,28 @@
       catch (err) { input.select(); document.execCommand('copy'); DV.toast('Link copied'); }
     });
 
+    var seriesForm = panel.querySelector('[data-series]');
+    async function saveSeries(start, end) {
+      var msg = seriesForm.querySelector('[data-msg]');
+      if ((start && !end) || (!start && end)) { setMsg(msg, 'Fill in both dates (or press “No series”).', 'err'); return; }
+      if (start && end < start) { setMsg(msg, 'The last day needs to be on or after the first day.', 'err'); return; }
+      if (start && DV.daysBetween(start, end) > 400) { setMsg(msg, 'Please keep a series to about a year or less.', 'err'); return; }
+      var res = await sb.from('settings').update({ series_start: start || null, series_end: end || null }).eq('id', 1).select(SETTINGS_COLS).single();
+      if (res.error) { setMsg(msg, DV.friendly(res.error), 'err'); return; }
+      DV.setSettings(res.data);
+      seriesForm.elements.series_start.value = res.data.series_start || '';
+      seriesForm.elements.series_end.value = res.data.series_end || '';
+      var ser = DV.series();
+      setMsg(msg, ser
+        ? 'Saved. Your series runs from ' + longDate(ser.start) + ' to ' + longDate(ser.end) + ' (' + ser.length + ' days).'
+        : 'Saved. No series: the Schedule shows the next two weeks and the site always shows the latest day.', 'ok');
+    }
+    seriesForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      saveSeries(seriesForm.elements.series_start.value, seriesForm.elements.series_end.value);
+    });
+    panel.querySelector('[data-no-series]').addEventListener('click', function () { saveSeries('', ''); });
+
     panel.querySelector('[data-settings]').addEventListener('submit', async function (e) {
       e.preventDefault();
       var form = e.currentTarget;
@@ -470,7 +549,7 @@
       var title = form.elements.site_title.value.replace(/\s+/g, ' ').trim();
       var tagline = form.elements.tagline.value.replace(/\s+/g, ' ').trim();
       if (!title) { setMsg(msg, 'The site needs a name.', 'err'); return; }
-      var res = await sb.from('settings').update({ site_title: title, tagline: tagline }).eq('id', 1).select('site_title,tagline').single();
+      var res = await sb.from('settings').update({ site_title: title, tagline: tagline }).eq('id', 1).select(SETTINGS_COLS).single();
       if (res.error) { setMsg(msg, DV.friendly(res.error), 'err'); return; }
       DV.setSettings(res.data);
       setMsg(msg, 'Saved.', 'ok');
@@ -496,11 +575,13 @@
     panel.innerHTML = DV.spinner();
     var today = DV.ukToday();
     if (!date) {
-      var r0 = await sb.from('posts').select('post_date').gte('post_date', today).order('post_date').limit(1000);
+      var ser = DV.series();
+      var from = ser && ser.start > today ? ser.start : today;
+      var r0 = await sb.from('posts').select('post_date').gte('post_date', from).order('post_date').limit(1000);
       if (my !== seq) return;
       var taken = {};
       (r0.data || []).forEach(function (p) { taken[p.post_date] = true; });
-      date = today;
+      date = from;
       while (taken[date]) date = DV.addDays(date, 1);
       history.replaceState(null, '', '#edit/' + date);
       lastHash = location.hash;
