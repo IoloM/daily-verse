@@ -18,6 +18,11 @@ Anyone with the link can read it and comment by typing their name. No account ne
   home page says when it starts; after the last day it says the series has finished; the Schedule shows every day
   of the series. With no series set, the Schedule shows the next 14 days and the home page always shows the latest day.
   First series: Friday 11 December 2026 to Thursday 7 January 2027.
+- **View counts** (admin "Views" tab, plus "N people" on Schedule tiles and All days): the public page calls
+  `record_view` once per page load for a day that has arrived. A visitor is a hash of network address + browser
+  + a random salt replaced every UK day (old salts deleted), so no cookies and nobody can be followed between days.
+  The admin's own visits and obvious robots aren't counted. `view_stats()` (admin only) gives people per day.
+  Counting started 12 December 2026.
 - Comments go through the `add_comment` database function, which checks lengths, only allows days that have arrived,
   and limits each connection to 5 comments a minute. It returns a secret key that lets that browser delete its own comment.
   The admin can delete any comment.

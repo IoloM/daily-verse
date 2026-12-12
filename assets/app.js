@@ -106,6 +106,15 @@
     document.title = post.reference + ' · ' + siteTitle();
     wireDay(post);
     showComments(seq, post, near[2]);
+    recordView(post, today);
+  }
+
+  // Counts this visit (anonymously, once per page load) so the admin can see how many people read each day.
+  var recorded = {};
+  function recordView(post, today) {
+    if (isAdmin || post.post_date > today || recorded[post.id]) return;
+    recorded[post.id] = true;
+    sb.rpc('record_view', { p_post_id: post.id }).then(function () {}, function () {});
   }
 
   function dayNavHtml(date, prev, next) {

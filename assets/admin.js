@@ -198,7 +198,8 @@
 
   // ================================================================ dashboard frame
 
-  var TABS = [['schedule', 'Schedule'], ['days', 'All days'], ['comments', 'Comments'], ['settings', 'Settings']];
+  var TABS = [['schedule', 'Schedule'], ['views', 'Views'], ['days', 'All days'], ['comments', 'Comments'], ['settings', 'Settings']];
+  var COUNTING_STARTED = '2026-12-12'; // the day view counting was switched on
 
   function showDashboard() {
     inDashboard = true;
@@ -239,6 +240,7 @@
     window.scrollTo(0, 0);
     if (r.name === 'edit' || r.name === 'new') return showEditor(my, r.date || null);
     if (r.name === 'days') return showDays(my);
+    if (r.name === 'views') return showViews(my);
     if (r.name === 'comments') return showComments(my);
     if (r.name === 'settings') return showSettings(my);
     return showSchedule(my);
@@ -281,15 +283,30 @@
     return '<span class="chip">Published</span>';
   }
 
-  function adminRowHtml(p, today) {
+  // People who opened each day's passage, keyed by date ({} if the numbers can't be loaded).
+  function loadPeople(from, to) {
+    var args = {};
+    if (from) args.p_from = from;
+    if (to) args.p_to = to;
+    return sb.rpc('view_stats', args).then(function (res) {
+      var by = {};
+      (res.data || []).forEach(function (r) { by[r.post_date] = r; });
+      return by;
+    }, function () { return {}; });
+  }
+  function peopleText(n) { return n + (n === 1 ? ' person' : ' people'); }
+
+  function adminRowHtml(p, today, people) {
     var n = p.comments && p.comments[0] ? p.comments[0].count : 0;
+    var seen = people && people[p.post_date] && p.post_date <= today ? Number(people[p.post_date].people) : null;
     return '<li><a class="post-row" href="#edit/' + p.post_date + '">' +
       '<span class="pr-date"><span class="pr-num">' + Number(p.post_date.slice(8)) + '</span><span class="pr-wd">' +
         esc(DV.fmtDate(p.post_date, { month: 'short' })) + '</span></span>' +
       '<span class="pr-main"><span class="pr-ref">' + esc(p.reference) +
         (p.title ? ' <span class="pr-title">· ' + esc(p.title) + '</span>' : '') + '</span>' +
         '<span class="pr-snippet">' + esc(DV.fmtDate(p.post_date)) + '</span></span>' +
-      '<span class="pr-meta">' + (n ? '<span class="pr-count" title="Comments">' + n + ' comment' + (n === 1 ? '' : 's') + '</span>' : '') +
+      '<span class="pr-meta">' + (seen != null ? '<span class="pr-count" title="People who opened it">' + peopleText(seen) + '</span>' : '') +
+        (n ? '<span class="pr-count" title="Comments">' + n + ' comment' + (n === 1 ? '' : 's') + '</span>' : '') +
         statusChip(p.post_date, today) + '</span></a></li>';
   }
 
@@ -303,8 +320,13 @@
     if (my !== seq) return;
     var today = DV.ukToday();
     var s = DV.series();
-    var res = await sb.from('posts').select('id,post_date,title,reference,video_url')
-      .gte('post_date', s && s.start < today ? s.start : today).order('post_date').limit(1000);
+    var both = await Promise.all([
+      sb.from('posts').select('id,post_date,title,reference,video_url')
+        .gte('post_date', s && s.start < today ? s.start : today).order('post_date').limit(1000),
+      loadPeople(s ? s.start : today, today)
+    ]);
+    var res = both[0];
+    var people = both[1];
     if (my !== seq) return;
     if (res.error) return panelError(res.error);
     var by = {};
@@ -353,7 +375,7 @@
         if (month || s) tiles += '<h3 class="tiles-month">' + esc(DV.fmtDate(d, { month: 'long', year: 'numeric' })) + '</h3>';
         month = m;
       }
-      tiles += tileHtml(d, by[d], today);
+      tiles += tileHtml(d, by[d], today, people[d] ? Number(people[d].people) : null);
     });
 
     panel.innerHTML =
@@ -372,13 +394,14 @@
     });
   }
 
-  function tileHtml(d, p, today) {
+  function tileHtml(d, p, today, seen) {
     var isToday = d === today;
     var past = d < today;
     var wd = isToday ? 'Today' : d === DV.addDays(today, 1) ? 'Tomorrow' : DV.fmtDate(d, { weekday: 'short' });
     var state = p
       ? '<span class="t-ref">' + esc(p.reference) + '</span><span class="t-state' + (isToday ? ' live' : '') + '">' +
-          (isToday ? 'Live now' : past ? 'Published' : 'Scheduled') + (p.video_url ? ' · video' : '') + '</span>'
+          (isToday ? 'Live now' : past ? 'Published' : 'Scheduled') + (p.video_url ? ' · video' : '') + '</span>' +
+          (seen != null && !(d > today) ? '<span class="t-people">' + peopleText(seen) + (isToday ? ' so far' : '') + '</span>' : '')
       : (past ? '<span class="t-missed">No passage</span>' : '<span class="t-add">+ Add passage</span>');
     return '<a class="tile' + (p ? ' filled' : ' empty') + (isToday ? ' is-today' : '') + (past ? ' is-past' : '') + '" href="#edit/' + d + '">' +
       '<span class="t-when"><span class="t-wd">' + esc(wd) + '</span><span class="t-date">' + esc(DV.fmtDate(d, { day: 'numeric', month: 'short' })) + '</span></span>' +
@@ -389,8 +412,13 @@
 
   async function showDays(my) {
     panel.innerHTML = DV.spinner();
-    var res = await sb.from('posts').select('id,post_date,title,reference,video_url,comments(count)')
-      .order('post_date', { ascending: false }).limit(5000);
+    var both = await Promise.all([
+      sb.from('posts').select('id,post_date,title,reference,video_url,comments(count)')
+        .order('post_date', { ascending: false }).limit(5000),
+      loadPeople(null, null)
+    ]);
+    var res = both[0];
+    var people = both[1];
     if (my !== seq) return;
     if (res.error) return panelError(res.error);
     var today = DV.ukToday();
@@ -407,11 +435,67 @@
       var list = term ? rows.filter(function (p) { return (p.reference + ' ' + (p.title || '') + ' ' + p.post_date).toLowerCase().indexOf(term) >= 0; }) : rows;
       if (!rows.length) { box.innerHTML = '<div class="empty"><p class="muted">No days yet. <a href="#new">Add the first one →</a></p></div>'; return; }
       if (!list.length) { box.innerHTML = '<p class="muted">Nothing matches “' + esc(q.trim()) + '”.</p>'; return; }
-      box.innerHTML = '<ul class="post-list">' + list.map(function (p) { return adminRowHtml(p, today); }).join('') + '</ul>';
+      box.innerHTML = '<ul class="post-list">' + list.map(function (p) { return adminRowHtml(p, today, people); }).join('') + '</ul>';
     }
     draw('');
     var s = panel.querySelector('[data-search]');
     if (s) s.addEventListener('input', function () { draw(s.value); });
+  }
+
+  // ================================================================ views
+
+  async function showViews(my) {
+    panel.innerHTML = DV.spinner();
+    await DV.loadSettings();
+    if (my !== seq) return;
+    var today = DV.ukToday();
+    var s = DV.series();
+    var from = s ? s.start : DV.addDays(today, -27);
+    var to = s && s.end < today ? s.end : today;
+    var res = await sb.rpc('view_stats', { p_from: from, p_to: to });
+    if (my !== seq) return;
+    if (res.error) return panelError(res.error);
+    var rows = (res.data || [])
+      .map(function (r) { return { date: r.post_date, ref: r.reference, people: Number(r.people), onDay: Number(r.on_the_day), views: Number(r.views) }; })
+      .filter(function (r) { return r.date <= today; })
+      .sort(function (a, b) { return a.date < b.date ? 1 : -1; });
+    var todayRow = rows.filter(function (r) { return r.date === today; })[0];
+    var done = rows.filter(function (r) { return r.date < today && r.date >= COUNTING_STARTED; });
+    var avg = done.length ? Math.round(done.reduce(function (t, r) { return t + r.people; }, 0) / done.length) : null;
+    var busiest = rows.reduce(function (b, r) { return !b || r.people > b.people ? r : b; }, null);
+    var max = Math.max(1, rows.reduce(function (m, r) { return Math.max(m, r.people); }, 0));
+
+    function stat(label, value, sub) {
+      return '<div class="stat"><p class="stat-label">' + label + '</p><p class="stat-value">' + value + '</p><p class="stat-sub">' + sub + '</p></div>';
+    }
+    var stats = '<div class="stats">' +
+      stat('Today so far', todayRow ? todayRow.people : '–',
+        todayRow ? (todayRow.people === 1 ? 'person has' : 'people have') + ' opened today’s passage' : 'No passage today') +
+      stat('Average day', avg == null ? '–' : avg, avg == null ? 'Shows once a whole day has been counted' : 'people per day') +
+      stat('Busiest day', busiest && busiest.people ? busiest.people : '–',
+        busiest && busiest.people ? esc(DV.fmtDate(busiest.date, { weekday: 'short', day: 'numeric', month: 'short' })) + ' · ' + esc(busiest.ref) : 'Not enough visits yet') +
+      '</div>';
+
+    var list = rows.length ? '<ul class="views-list">' + rows.map(function (r) {
+      var pct = Math.round(r.people / max * 100);
+      var detail = peopleText(r.people) + ' · ' + r.views + (r.views === 1 ? ' open' : ' opens') + ' · ' + r.onDay + ' on the day';
+      return '<li class="vrow" title="' + esc(detail) + '">' +
+        '<a class="v-label" href="./#/day/' + r.date + '" target="_blank" rel="noopener">' +
+          '<span class="v-date">' + esc(r.date === today ? 'Today' : DV.fmtDate(r.date, { weekday: 'short', day: 'numeric', month: 'short' })) + '</span>' +
+          '<span class="v-ref">' + esc(r.ref) + '</span></a>' +
+        '<span class="v-bar" aria-hidden="true"><span class="v-fill" style="width:' + (r.people ? Math.max(pct, 2) : 0) + '%"></span></span>' +
+        '<span class="v-num"><strong>' + r.people + '</strong> ' + (r.people === 1 ? 'person' : 'people') + '</span>' +
+        '</li>';
+    }).join('') + '</ul>' : '<div class="empty"><p class="muted">No days have gone live in this period yet.</p></div>';
+
+    var note = '<p class="hint">Each person is counted once for each day they open a passage, with no cookies and nothing stored on their phone. ' +
+      'Your own visits while you’re signed in aren’t counted. Counting started on ' + esc(longDate(COUNTING_STARTED)) +
+      (rows.some(function (r) { return r.date < COUNTING_STARTED; }) ? ', so earlier days only include visits since then.' : '.') + '</p>';
+
+    panel.innerHTML =
+      '<div class="panel-head"><div><h1>Views</h1><p class="lede">How many people opened each day’s passage' +
+        (s ? ' in your series' : ' over the last four weeks') + '.</p></div></div>' +
+      stats + '<h2 class="subhead">People per day</h2>' + list + note;
   }
 
   // ================================================================ comments
